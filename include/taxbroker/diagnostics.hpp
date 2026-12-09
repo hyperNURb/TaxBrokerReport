@@ -40,6 +40,8 @@ enum class DiagnosticCode {
 /// The kind of row a parser diagnostic is about. The application result uses it to decide which
 /// reports the diagnostic affects. It is not part of parser JSON v1.
 enum class ParsedRowKind {
+    InformationOnly, ///< Preserved auxiliary rows with no direct return entry (e.g. management
+                     ///< fees).
     Trade,
     CorporateAction,
     Dividend,

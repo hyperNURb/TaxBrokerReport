@@ -360,6 +360,7 @@ std::string_view termOf(const std::optional<ParsedRowKind> aKind) {
     case ParsedRowKind::UnknownInterest:
     case ParsedRowKind::Benefit:
     case ParsedRowKind::PrivateMarket:
+    case ParsedRowKind::InformationOnly:
         break;
     }
 

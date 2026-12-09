@@ -242,9 +242,9 @@ TEST(ReportCommandTest, ReportHelpStartsWithTheUsageAndEndsWithTheExample) {
     EXPECT_TRUE(contains(result.mOut,
                          "  --ibkr FILE...     One or more Interactive Brokers Flex Query XML "
                          "files"));
-    EXPECT_TRUE(contains(result.mOut,
-                         "order: all --trade-republic files, then all --ibkr files, each as "
-                         "given."));
+    EXPECT_TRUE(
+        contains(result.mOut,
+                 "order: Trade Republic, IBKR, normalized Trading212, normalized Revolut."));
     EXPECT_TRUE(contains(result.mOut,
                          "  --ecb-rates FILE...\n"
                          "                     ECB reference-rate files"));

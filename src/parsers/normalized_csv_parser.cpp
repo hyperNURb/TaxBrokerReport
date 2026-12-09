@@ -1,6 +1,8 @@
 #include "parsers/normalized_csv_parser.hpp"
 #include "parsers/traderepublic_parser.hpp"
 #include "utils/csv_text_reader.hpp"
+#include "taxbroker/currency.hpp"
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 
@@ -37,7 +39,25 @@ ParseResult NormalizedCsvParser::parse(std::string_view text,
     bool valid = !table.mFault && !table.mRows.empty();
     if (valid)
         for (const auto& row : table.mRows)
-            valid = valid && row.mFields.at(table.columnIndex("adapter_broker")) == expected;
+        {
+            const auto& marker = row.mFields.at(table.columnIndex("adapter_broker"));
+            const std::string version2 =
+                mBroker == Broker::Trading212 ? "trading212-v2" : "revolut-v2";
+            valid = valid && (marker == expected || marker == version2);
+            if (marker == version2)
+                for (const auto name :
+                     {"adapter_scope", "adapter_tax_currency", "adapter_date_policy"})
+                    valid = valid && std::find(table.mHeader.begin(), table.mHeader.end(), name) !=
+                                         table.mHeader.end();
+        }
+    if (valid && std::find(table.mHeader.begin(), table.mHeader.end(), "adapter_tax_currency") !=
+                     table.mHeader.end())
+        for (const auto& row : table.mRows)
+        {
+            const auto& code = row.mFields.at(table.columnIndex("adapter_tax_currency"));
+            if (!code.empty() && parseCurrencyCode(code) == Currency::Unknown)
+                valid = false;
+        }
     if (!valid)
     {
         ParseResult result{.mBroker = mBroker};
@@ -57,29 +77,72 @@ ParseResult NormalizedCsvParser::parse(std::string_view text,
     // interchange format only; every source and broker payer namespace is rebound below.
     auto result = tr::TradeRepublicParser{}.parse(text, filename, sourceIndex);
     result.mBroker = mBroker;
+    auto column = [&](std::size_t row, std::string_view name) -> std::string_view {
+        if (row < 2 || row - 2 >= table.mRows.size())
+            return {};
+        auto found = std::find(table.mHeader.begin(), table.mHeader.end(), name);
+        if (found == table.mHeader.end())
+            return {};
+        return table.mRows.at(row - 2).mFields.at(
+            static_cast<std::size_t>(found - table.mHeader.begin()));
+    };
+    // A known unconverted event blocks the relevant forms, not unrelated historical years.
+    // Unknown scopes retain the broad default; no invalid event is silently dropped.
+    for (auto& diagnostic : result.mDiagnostics)
+    {
+        if (!diagnostic.mRowIndex || diagnostic.mCode != DiagnosticCode::UnknownRowType ||
+            column(*diagnostic.mRowIndex, "type") != "ADAPTER_REVIEW_REQUIRED")
+            continue;
+        const auto scope = column(*diagnostic.mRowIndex, "adapter_scope");
+        if (scope == "income" || scope == "income_correction")
+            diagnostic.mRowKind = ParsedRowKind::IncomeTax;
+        else if (scope == "capital")
+            diagnostic.mRowKind = ParsedRowKind::Trade;
+        // Management fees remain visible as warnings, never added to a tax deduction.
+        else if (scope == "info")
+        {
+            diagnostic.mSeverity = DiagnosticSeverity::Warning;
+            diagnostic.mRowKind = ParsedRowKind::InformationOnly;
+        }
+    }
+    auto restoreMetadata = [&](auto& event) {
+        rebindEvent(event, mBroker);
+        const auto row = primarySource(event.mMetadata).mSourceRow;
+        if (column(row, "adapter_date_policy") == "Europe/Ljubljana")
+            event.mMetadata.mOrderingTimestamp.reset(); // ordering remains the actual UTC instant
+        if constexpr (requires { event.mTaxCurrency; })
+        {
+            const auto code = column(row, "adapter_tax_currency");
+            if (!code.empty())
+            {
+                const auto currency = parseCurrencyCode(code);
+                event.mTaxCurrency = currency;
+            }
+        }
+    };
     for (auto& instrument : result.mStatement.mTradeInstruments)
     {
         for (auto& event : instrument.mTransactions)
-            rebindEvent(event, mBroker);
+            restoreMetadata(event);
         for (auto& event : instrument.mCorporateActions)
-            rebindEvent(event, mBroker);
+            restoreMetadata(event);
     }
     for (auto& instrument : result.mStatement.mDividendInstruments)
         for (auto& event : instrument.mTransactions)
-            rebindEvent(event, mBroker);
+            restoreMetadata(event);
     for (auto& instrument : result.mStatement.mInterestInstruments)
         for (auto& event : instrument.mTransactions)
-            rebindEvent(event, mBroker);
+            restoreMetadata(event);
     for (auto& event : result.mStatement.mBenefitEvents)
-        rebindEvent(event, mBroker);
+        restoreMetadata(event);
     for (auto& event : result.mStatement.mBondRedemptions)
-        rebindEvent(event, mBroker);
+        restoreMetadata(event);
     for (auto& event : result.mStatement.mPrivateMarketEvents)
-        rebindEvent(event, mBroker);
+        restoreMetadata(event);
     for (auto& event : result.mStatement.mIncomePaymentRows)
-        rebindEvent(event, mBroker);
+        restoreMetadata(event);
     for (auto& event : result.mStatement.mLeftOutRows)
-        rebindEvent(event, mBroker);
+        restoreMetadata(event);
     return result;
 }
 } // namespace taxbroker

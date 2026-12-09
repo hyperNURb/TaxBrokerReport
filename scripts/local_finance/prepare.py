@@ -18,8 +18,10 @@ import tempfile
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
+from zoneinfo import ZoneInfo
+from statement_evidence import load_pdf, match_income, load_robo_pnl, match_robo, resolve_canceled_duplicates
 
-COLUMNS = 'datetime date category type asset_class name symbol shares price amount fee tax currency original_amount original_currency fx_rate description transaction_id adapter_broker'.split()
+COLUMNS = 'datetime date category type asset_class name symbol shares price amount fee tax currency original_amount original_currency fx_rate description transaction_id adapter_broker adapter_scope adapter_tax_currency adapter_date_policy'.split()
 T212_REQUIRED = ['Action', 'Time (UTC)', 'ISIN', 'Ticker', 'Name', 'ID', 'No. of shares', 'Price / share', 'Currency (Price / share)', 'Total', 'Currency (Total)']
 ROBO_REQUIRED = ['Date', 'Ticker', 'Type', 'Quantity', 'Price per share', 'Total Amount', 'Currency', 'FX Rate']
 CLASSES = {'STOCK', 'FUND', 'BOND', 'DERIVATIVE', 'CRYPTO', 'PRIVATE_FUND', 'UNKNOWN'}
@@ -82,7 +84,8 @@ def base_row(broker: str, row: dict, when: datetime, action: str) -> dict:
     result.update(datetime=when.isoformat().replace('+00:00', 'Z'), date=when.date().isoformat(),
                   category='CASH', type='ADAPTER_REVIEW_REQUIRED', asset_class='UNKNOWN',
                   name=row.get('Name', ''), symbol=row.get('ISIN', ''),
-                  description=action, transaction_id=row.get('ID', ''), adapter_broker=broker + '-v1')
+                  description=action + (' | ' + row['Notes'] if row.get('Notes') else ''), transaction_id=row.get('ID', ''), adapter_broker=broker + '-v2',
+                  adapter_scope='all', adapter_date_policy='utc')
     return result
 
 
@@ -104,6 +107,10 @@ def normalize_t212(row: dict, policy: dict) -> tuple[dict, list[str]]:
     if asset not in CLASSES:
         raise ValueError('Unsupported explicit asset class')
     out['asset_class'] = asset
+    out['adapter_scope'] = 'capital'
+    if policy.get('tax_date_timezone'):
+        out['date'] = when.astimezone(ZoneInfo(policy['tax_date_timezone'])).date().isoformat()
+        out['adapter_date_policy'] = policy['tax_date_timezone']
     if action in {'Market buy', 'Limit buy', 'Stop buy', 'Market sell', 'Limit sell', 'Stop sell'}:
         if not row['ISIN'] or not row['Name'] or not row['ID']:
             raise ValueError('Trade identity missing')
@@ -123,12 +130,44 @@ def normalize_t212(row: dict, policy: dict) -> tuple[dict, list[str]]:
     elif action.startswith('Dividend ('):
         # The CSV total is cash credited. It alone does not establish a gross dividend, payer,
         # fund-distribution type or foreign tax credit. Never guess price/share is gross or net.
-        review.append('dividend_gross_basis_and_classification_require_primary_statement')
+        out['adapter_scope'] = 'income'
+        evidence = match_income(row, policy.get('_annual_statements', []))
+        if evidence:
+            out['_income_evidence'] = evidence
+            if number(evidence['gross']) < 0 or number(row['No. of shares']) < 0:
+                review.append('dividend_reversal_requires_link_to_original_event')
+            else:
+                code, gross = currency(row['Currency (Price / share)'], number(evidence['gross']))
+                if row.get('Withholding tax'):
+                    tax = number(row['Withholding tax'])
+                    tax_code = row.get('Currency (Withholding tax)', '')
+                    if not tax_code and tax != 0:
+                        raise ValueError('Nonzero withholding has no source currency')
+                    tax_code = tax_code or code
+                else:
+                    tax = number(evidence['wht_eur'])
+                    tax_code = 'EUR'
+                tax_code, tax = currency(tax_code, tax)
+                if tax < 0:
+                    raise ValueError('Negative withholding needs a linked correction')
+                out.update(type='DIVIDEND', currency=code, amount=plain(gross), tax=plain(-tax),
+                           adapter_tax_currency=tax_code)
+                if 'manufactured' in action.lower():
+                    out.update(type='INTEREST_PAYMENT', asset_class='UNKNOWN')
+                    review.append('manufactured_payment_tax_classification_unconfirmed')
+                elif evidence['kind'] == 'fund_distribution':
+                    out.update(type='INTEREST_PAYMENT', asset_class='UNKNOWN')
+                    review.append('fund_distribution_tax_classification_unconfirmed')
+        else:
+            review.append('dividend_primary_statement_match_missing_or_ambiguous')
     elif action == 'Interest on cash':
+        out['adapter_scope'] = 'income'
         review.append('cash_interest_payer_and_legal_classification_unconfirmed')
     elif action == 'Lending interest':
+        out['adapter_scope'] = 'income'
         review.append('lending_income_classification_unconfirmed')
     elif action in {'Dividend adjustment', 'Result adjustment'}:
+        out['adapter_scope'] = 'income_correction' if action == 'Dividend adjustment' else 'capital'
         review.append('correction_requires_link_to_original_event')
     elif action.startswith('Stock split '):
         review.append('split_pair_requires_verified_ratio_and_basis')
@@ -143,6 +182,10 @@ def normalize_robo(row: dict, policy: dict) -> tuple[dict, list[str]]:
     out = base_row('revolut', row, when, action)
     instrument = policy.get('revolut_instruments', {}).get(row['Ticker'])
     review = []
+    out['adapter_scope'] = 'capital'
+    if policy.get('tax_date_timezone'):
+        out['date'] = when.astimezone(ZoneInfo(policy['tax_date_timezone'])).date().isoformat()
+        out['adapter_date_policy'] = policy['tax_date_timezone']
     if instrument:
         out.update(symbol=instrument['isin'], name=instrument['name'], asset_class=instrument['asset_class'])
         if instrument['asset_class'] not in CLASSES:
@@ -161,8 +204,18 @@ def normalize_robo(row: dict, policy: dict) -> tuple[dict, list[str]]:
             # Broker total is rounded; retain it separately, don't replace the execution price.
             number(plain(money(row['Total Amount'], row['Currency'])))
     elif action == 'DIVIDEND':
-        review.append('robo_distribution_gross_withholding_and_payer_unconfirmed')
+        out['adapter_scope'] = 'income'
+        proof = match_robo(row, policy.get('_robo_statements', []))
+        if proof:
+            out['_income_evidence'] = proof
+            out.update(type='INTEREST_PAYMENT', asset_class='UNKNOWN', symbol=proof['isin'],
+                       name=proof['name'], currency=proof['currency'], amount=proof['gross'],
+                       tax=plain(-number(proof['wht'])), adapter_tax_currency=proof['tax_currency'])
+            review.append('robo_distribution_tax_classification_unconfirmed')
+        else:
+            review.append('robo_distribution_primary_statement_match_missing_or_ambiguous')
     elif action == 'ROBO MANAGEMENT FEE':
+        out['adapter_scope'] = 'info'
         review.append('management_fee_preserved_not_deducted_automatically')
     else:
         review.append('unsupported_action:' + action)
@@ -172,11 +225,24 @@ def normalize_robo(row: dict, policy: dict) -> tuple[dict, list[str]]:
 def prepare(config: dict, output: Path, *, config_dir: Path):
     if output.exists():
         raise ValueError('Output exists; choose a new run directory (never overwrite previous drafts)')
-    policy = config.get('policy', {})
+    policy = dict(config.get('policy', {}))
+    if policy.get('tax_date_timezone') not in {None, 'UTC', 'Europe/Ljubljana'}:
+        raise ValueError('Only explicit UTC or Slovenian tax-date policy is supported')
+    statements = [load_pdf(Path(f) if Path(f).is_absolute() else config_dir / f) for f in config.get('t212_annual_statements', [])]
+    policy['_annual_statements'] = statements
+    robo_statements = [load_robo_pnl(Path(f) if Path(f).is_absolute() else config_dir / f) for f in config.get('revolut_pnl_statements', [])]
+    policy['_robo_statements'] = robo_statements
+    classes = dict(policy.get('asset_classes', {}))
+    for statement in statements:
+        for position in statement['positions']:
+            if position['broker_class'] == 'Stock':
+                classes.setdefault(position['isin'], 'STOCK')
+    policy['asset_classes'] = classes
     years = config.get('years', [2022, 2023, 2024, 2025])
     if not years or any(type(y) is not int or y < 2020 or y > 2100 for y in years):
         raise ValueError('Invalid years')
     sources, audit, normalized, counts, seen_files, identities = [], [], collections.defaultdict(list), collections.Counter(), set(), {}
+    used_income_evidence = set()
     for spec in config['inputs']:
         broker = spec['broker']
         if broker not in {'trading212', 'revolut'}:
@@ -200,6 +266,7 @@ def prepare(config: dict, output: Path, *, config_dir: Path):
                     ctx.prec = 60
                     out, review = (normalize_t212 if broker == 'trading212' else normalize_robo)(row, policy)
                 when = timestamp(out['datetime'])
+                income_evidence = out.pop('_income_evidence', None)
             except (ValueError, KeyError, InvalidOperation) as exc:
                 raise ValueError(f'{path.name}: row {index}: {exc}') from exc
             relevant = when.year <= max(years) + 1  # includes the year after for loss-rule history
@@ -214,19 +281,26 @@ def prepare(config: dict, output: Path, *, config_dir: Path):
                     duplicate = True
                 else:
                     identities[key] = fingerprint
+            if income_evidence and relevant and not duplicate:
+                proof = income_evidence['evidence']
+                key = (proof['sha256'], proof.get('page'), proof.get('line', proof.get('row')))
+                if key in used_income_evidence:
+                    raise ValueError(f'{path.name}: annual statement income matched more than once at row {index}')
+                used_income_evidence.add(key)
             # Rows without IDs are kept with multiplicity. We do not invent broker transaction IDs
             # from date/amount. Overlapping exports without IDs block safe report generation.
             if not ident and broker == 'revolut':
                 review.append('no_broker_transaction_id_overlap_requires_review')
             audit.append({'source_id': source_id, 'source_row': index, 'broker': broker,
-                          'year': when.year, 'action': row.get('Action', row.get('Type')),
-                          'raw': row, 'normalized': out, 'review': review,
+                          'year': int(out['date'][:4]), 'source_utc_year': when.year, 'action': row.get('Action', row.get('Type')),
+                          'raw': row, 'normalized': out, 'review': review, 'income_evidence': income_evidence,
                           'duplicate_by_broker_id': duplicate, 'included_in_history': relevant and not duplicate,
                           'normalized_file': f'{broker}-normalized.csv' if relevant and not duplicate else None,
                           'normalized_row': len(normalized[broker]) + 2 if relevant and not duplicate else None})
             if relevant and not duplicate:
                 normalized[broker].append(out)
-                counts[(when.year, broker, row.get('Action', row.get('Type')))] += 1
+                counts[(int(out['date'][:4]), broker, row.get('Action', row.get('Type')))] += 1
+    resolutions = resolve_canceled_duplicates(audit, statements)
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.taxbroker-', dir=output.parent))
     try:
@@ -236,12 +310,16 @@ def prepare(config: dict, output: Path, *, config_dir: Path):
                 writer = csv.DictWriter(h, COLUMNS)
                 writer.writeheader()
                 writer.writerows(rows)
-        manifest = {'format': 'local-finance-v1', 'status': 'REVIEW_ONLY_NOT_FOR_FILING',
-                    'years': years, 'sources': sources, 'policy': policy,
+        for i, statement in enumerate(statements):
+            (stage / f'annual-evidence-{i}.txt').write_text(statement['text'])
+        manifest = {'format': 'local-finance-v2', 'status': 'REVIEW_ONLY_NOT_FOR_FILING',
+                    'years': years, 'sources': sources, 'policy': {k: v for k, v in policy.items() if not k.startswith('_')},
+                    'annual_statements': [{k: v for k, v in statement.items() if k != 'text'} for statement in statements],
+                    'revolut_pnl_statements': robo_statements, 'reconciliations': resolutions,
                     'normalized_files': {f.name: {'sha256': hashlib.sha256(f.read_bytes()).hexdigest(), 'bytes': f.stat().st_size} for f in stage.glob('*-normalized.csv')},
                     'counts': [{'year': y, 'broker': b, 'action': a, 'rows': n} for (y, b, a), n in sorted(counts.items())],
                     'records': audit,
-                    'limits': ['UTC date from source retained; Slovenian tax-date treatment requires review',
+                    'limits': ['Tax date uses explicit configured timezone; UTC source instant retained separately',
                                'Income with unconfirmed gross/payer/type emits blocking rows, never silently dropped',
                                'Trade asset class stays UNKNOWN unless explicitly mapped',
                                'GBX converted to GBP at 100 pence per pound',

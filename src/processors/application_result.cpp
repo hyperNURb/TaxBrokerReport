@@ -67,6 +67,7 @@ void normalizeReports(ReportList& aReports) {
         return {ReportType::CapitalGains};
     // Private-market events are skipped (no units or price), so a rejected one changes no form.
     case ParsedRowKind::PrivateMarket:
+    case ParsedRowKind::InformationOnly:
         return {};
     // A bond maturity is information only: bond sales and maturities are in no form yet. The same
     // row of another class has the capital scope (the row kind says so).

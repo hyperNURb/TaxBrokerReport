@@ -3,6 +3,8 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).parents[2] / "scripts/local_finance"))
 import unittest
 from decimal import Decimal
 
