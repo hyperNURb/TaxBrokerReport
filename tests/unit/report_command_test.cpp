@@ -645,7 +645,8 @@ TEST(ReportCommandTest, NoBrokerFileFails) {
 
     EXPECT_EQ(result.mExitCode, kExitFailure);
     EXPECT_EQ(result.mErr,
-              "taxbroker: Give at least one broker file (--trade-republic or --ibkr).\n" +
+              "taxbroker: Give at least one broker file (--trade-republic, --ibkr, "
+              "--trading212-normalized or --revolut-normalized).\n" +
                   std::string{kUsageHint});
 }
 

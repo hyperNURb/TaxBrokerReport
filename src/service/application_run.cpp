@@ -1,6 +1,7 @@
 #include "taxbroker/application_run.hpp"
 
 #include "parsers/ibkr_parser.hpp"
+#include "parsers/normalized_csv_parser.hpp"
 #include "parsers/traderepublic_parser.hpp"
 #include "processors/application_summaries.hpp"
 #include "processors/capital_gains_report_builder.hpp"
@@ -546,6 +547,11 @@ ParseResult parseBrokerFile(const std::vector<BrokerInputFile>& aFiles, const st
         return tr::TradeRepublicParser{}.parse(file.mFile.mContent, file.mFile.mName, aIndex);
     case Broker::InteractiveBrokers:
         return ibkr::IbkrParser{}.parse(file.mFile.mContent, file.mFile.mName, aIndex);
+    case Broker::Trading212:
+    case Broker::Revolut:
+        return NormalizedCsvParser{file.mBroker}.parse(file.mFile.mContent,
+                                                       file.mFile.mName,
+                                                       aIndex);
     case Broker::Unknown:
         break;
     }

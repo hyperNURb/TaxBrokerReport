@@ -5685,7 +5685,8 @@ TEST(CliReportIntegrationTest, NoBrokerFileFails) {
 
     EXPECT_EQ(result.mExitCode, kExitFailure);
     EXPECT_EQ(result.mErr,
-              "taxbroker: Give at least one broker file (--trade-republic or --ibkr).\n"
+              "taxbroker: Give at least one broker file (--trade-republic, --ibkr, "
+              "--trading212-normalized or --revolut-normalized).\n"
               "Run 'taxbroker report --help' for the usage.\n");
 }
 

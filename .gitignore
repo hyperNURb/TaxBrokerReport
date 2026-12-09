@@ -7,3 +7,8 @@ runtime/
 tmp/
 tests/manual/api/.env
 frontend/node_modules/
+
+# Local adapters: private configs, raw exports, taxpayer profiles and derived data stay in Dropbox.
+__pycache__/
+*.pyc
+.local-finance/

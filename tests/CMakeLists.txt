@@ -45,6 +45,7 @@ add_executable(taxbroker_unit_tests
     support/large_allocation_hook.cpp
     support/test_environment.cpp
     unit/answer_json_test.cpp
+    unit/normalized_csv_parser_test.cpp
     unit/application_result_json_test.cpp
     unit/application_result_test.cpp
     unit/application_summaries_test.cpp

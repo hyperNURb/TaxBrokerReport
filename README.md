@@ -1,3 +1,7 @@
+> **Local fork:** offline Trading 212 / Revolut preparation is documented in
+> [scripts/local_finance/README.md](scripts/local_finance/README.md). It is a review-only CLI
+> adapter, not complete native support or a tax-ready integration.
+
 <div align="center">
 
 <img src="docs/assets/icon.jpg" alt="TaxBrokerReport" width="160"/>

@@ -112,10 +112,12 @@ whose name starts with "-" is given as ./-name.csv.
                      One or more Trade Republic exports. Give your whole history, not
                      only the tax year: FIFO needs the older purchases. Overlapping files
                      are fine; a transaction in two files is counted once.
+  --trading212-normalized FILE...  Local adapter output, not raw broker CSV.
+  --revolut-normalized FILE...     Local adapter output; keep its audit manifest.
   --ibkr FILE...     One or more Interactive Brokers Flex Query XML files (the Activity Flex
                      Query). Give your whole history, as for Trade Republic. At least one file
                      of any broker is needed. The file numbers in the messages follow this
-                     order: all --trade-republic files, then all --ibkr files, each as given.
+                     order: Trade Republic, IBKR, normalized Trading212, normalized Revolut.
   --ecb-rates FILE...
                      ECB reference-rate files (CSV from the ECB Data Portal, dataset EXR),
                      one per calendar year. The years 2016 to 2025 are built in; a file for
@@ -286,9 +288,11 @@ struct ReportOptions {
     std::optional<spdlog::level::level_enum> mLogLevel; ///< --log-level; empty keeps the default.
     std::filesystem::path mOutputDirectory;
     std::vector<std::filesystem::path> mTradeRepublicPaths; ///< The --trade-republic files.
-    std::vector<std::filesystem::path> mIbkrPaths;          ///< The --ibkr files.
-    std::vector<std::filesystem::path> mEcbRatePaths;       ///< The --ecb-rates files.
-    std::vector<std::filesystem::path> mReferencePaths;     ///< The --reference-files files.
+    std::vector<std::filesystem::path> mTrading212Paths;
+    std::vector<std::filesystem::path> mRevolutPaths;
+    std::vector<std::filesystem::path> mIbkrPaths;      ///< The --ibkr files.
+    std::vector<std::filesystem::path> mEcbRatePaths;   ///< The --ecb-rates files.
+    std::vector<std::filesystem::path> mReferencePaths; ///< The --reference-files files.
 };
 
 /// A problem that stops the run before anything is written, with its text for stderr.
@@ -373,6 +377,14 @@ parseReportArguments(std::span<const std::string> aArguments) {
         if (argument == "--trade-republic")
         {
             list = &options.mTradeRepublicPaths;
+        }
+        else if (argument == "--trading212-normalized")
+        {
+            list = &options.mTrading212Paths;
+        }
+        else if (argument == "--revolut-normalized")
+        {
+            list = &options.mRevolutPaths;
         }
         else if (argument == "--ibkr")
         {
@@ -506,9 +518,11 @@ parseReportArguments(std::span<const std::string> aArguments) {
         return UsageError{"--out is missing."};
     }
 
-    if (options.mTradeRepublicPaths.empty() && options.mIbkrPaths.empty())
+    if (options.mTradeRepublicPaths.empty() && options.mIbkrPaths.empty() &&
+        options.mTrading212Paths.empty() && options.mRevolutPaths.empty())
     {
-        return UsageError{"Give at least one broker file (--trade-republic or --ibkr)."};
+        return UsageError{"Give at least one broker file (--trade-republic, --ibkr, "
+                          "--trading212-normalized or --revolut-normalized)."};
     }
 
     if (logLevelText.has_value())
@@ -2137,6 +2151,22 @@ int runReportCommand(std::span<const std::string> aArguments,
             [&request](InputFile&& aFile) {
                 request.mBrokerFiles.push_back(
                     {.mBroker = Broker::InteractiveBrokers, .mFile = std::move(aFile)});
+            },
+            aErr) ||
+        !readInputFiles(
+            options.mTrading212Paths,
+            "normalized Trading 212 CSV",
+            [&request](InputFile&& aFile) {
+                request.mBrokerFiles.push_back(
+                    {.mBroker = Broker::Trading212, .mFile = std::move(aFile)});
+            },
+            aErr) ||
+        !readInputFiles(
+            options.mRevolutPaths,
+            "normalized Revolut CSV",
+            [&request](InputFile&& aFile) {
+                request.mBrokerFiles.push_back(
+                    {.mBroker = Broker::Revolut, .mFile = std::move(aFile)});
             },
             aErr) ||
         !readInputFiles(

@@ -271,6 +271,10 @@ std::string_view toString(Broker aBroker) {
         return "TradeRepublic";
     case Broker::InteractiveBrokers:
         return "InteractiveBrokers";
+    case Broker::Trading212:
+        return "trading212";
+    case Broker::Revolut:
+        return "revolut";
     case Broker::Unknown:
         return "Unknown";
     }

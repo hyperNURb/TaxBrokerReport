@@ -20,6 +20,8 @@ enum class Broker {
     Unknown,
     TradeRepublic,
     InteractiveBrokers,
+    Trading212,
+    Revolut,
 };
 
 /// The broker's name for a person: used in questions and in diagnostics for data that has no
@@ -31,6 +33,10 @@ enum class Broker {
         return "Trade Republic";
     case Broker::InteractiveBrokers:
         return "Interactive Brokers";
+    case Broker::Trading212:
+        return "Trading 212";
+    case Broker::Revolut:
+        return "Revolut";
     case Broker::Unknown:
         break;
     }
